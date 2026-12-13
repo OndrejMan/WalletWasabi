@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using WalletWasabi.Services;
+using WalletWasabi.Tests.Helpers;
 using WalletWasabi.Tests.UnitTests.Wallets;
+using WalletWasabi.WabiSabi.Client.Banning;
 using WalletWasabi.WabiSabi.Client.CoinJoin.Manager;
 using WalletWasabi.WabiSabi.Client.StatusChangedEvents;
 using WalletWasabi.Wallets;
@@ -15,6 +17,54 @@ namespace WalletWasabi.Tests.UnitTests.WabiSabi.Client;
 public class CoinJoinManagerTests
 {
 	[Theory]
+	[InlineData(1)]
+	[InlineData(2)]
+	public async Task StopWhileSchedulingRestartAsync(int stopAfterStarts)
+	{
+		using var wallet = new WalletBuilder().Build();
+		Assert.True(wallet.TryLogin(""));
+		using var prison = CoordinatorPrison.CreateOrLoadFromFile(Common.GetWorkDir());
+		using var manager = new CoinJoinManager(
+			() => Task.FromResult<IEnumerable<WalletWasabi.Wallets.Wallet>>([wallet]), null!, null!,
+			new CoinJoinConfiguration(new Uri("https://coordinator.invalid"), "test", 1, 1, false),
+			null!, prison, null!, new EventBus()) { RestartDelay = TimeSpan.Zero };
+		var token = TestContext.Current.CancellationToken;
+		var timeout = TimeSpan.FromSeconds(10);
+		var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var starts = 0;
+		manager.StatusChanged += (_, e) =>
+		{
+			switch (e)
+			{
+				case StartedEventArgs:
+					starts++;
+					break;
+				case WalletStartedCoinJoinEventArgs when starts == stopAfterStarts:
+					// An empty wallet fails before contacting the coordinator. This notification
+					// occurs after the stop check but before the restart is registered.
+					manager.RequestCoinJoinStop(wallet);
+					break;
+				case WalletStoppedCoinJoinEventArgs:
+					stopped.TrySetResult();
+					break;
+			}
+		};
+
+		await manager.StartAsync(token);
+		try
+		{
+			manager.RequestCoinJoinStart(wallet, wallet, stopWhenAllMixed: false, overridePlebStop: false);
+			await stopped.Task.WaitAsync(timeout, token);
+		}
+		finally
+		{
+			await manager.StopAsync(token).WaitAsync(timeout, token);
+		}
+
+		Assert.Equal(stopAfterStarts, starts);
+	}
+
+	[Theory]
 	[InlineData(false)]
 	[InlineData(true)]
 	public async Task StopBeforeRestartStartsAsync(bool skipDelay)
@@ -23,7 +73,7 @@ public class CoinJoinManagerTests
 		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
 		var restarted = false;
 		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken,
-			entry => RestartAsync(starts, wallet.WalletId, entry, skipDelay, () => restarted = true));
+			entry => RestartAsync(starts, wallet.WalletId, entry, skipDelay ? TimeSpan.Zero : TimeSpan.FromSeconds(30), () => restarted = true));
 		Assert.True(starts.TryAdd(wallet.WalletId, original));
 
 		// Stop and replace the registration before the original callback gets CPU time.
@@ -53,7 +103,7 @@ public class CoinJoinManagerTests
 		var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken, entry =>
 		{
-			var task = RestartAsync(starts, wallet.WalletId, entry, false, () => throw new InvalidOperationException("Unexpected restart."));
+			var task = RestartAsync(starts, wallet.WalletId, entry, TimeSpan.FromSeconds(30), () => throw new InvalidOperationException("Unexpected restart."));
 			waiting.SetResult();
 			return task;
 		});
@@ -74,7 +124,7 @@ public class CoinJoinManagerTests
 		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
 		var restarted = false;
 		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken,
-			entry => RestartAsync(starts, wallet.WalletId, entry, true, () => restarted = true));
+			entry => RestartAsync(starts, wallet.WalletId, entry, TimeSpan.Zero, () => restarted = true));
 		Assert.True(starts.TryAdd(wallet.WalletId, original));
 		original.Start();
 		await original.Task;
@@ -94,7 +144,7 @@ public class CoinJoinManagerTests
 		var token = TestContext.Current.CancellationToken;
 		using var replacement = new TrackedAutoStart(false, false, wallet, token, _ => Task.CompletedTask);
 		var original = new TrackedAutoStart(false, false, wallet, token, entry =>
-			RestartAsync(starts, id, entry, true, () =>
+			RestartAsync(starts, id, entry, TimeSpan.Zero, () =>
 			{
 				// Stop is processed while PostStart is selecting coins, before the old command arrives.
 				Assert.True(TryRemoveTrackedAutoStart(starts, id));
@@ -118,7 +168,7 @@ public class CoinJoinManagerTests
 		using var parent = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
 		var original = new TrackedAutoStart(false, false, wallet, parent.Token, entry =>
-			RestartAsync(starts, wallet.WalletId, entry, skipDelay, () => throw new InvalidOperationException("Unexpected restart.")));
+			RestartAsync(starts, wallet.WalletId, entry, skipDelay ? TimeSpan.Zero : TimeSpan.FromSeconds(30), () => throw new InvalidOperationException("Unexpected restart.")));
 		Assert.True(starts.TryAdd(wallet.WalletId, original));
 		parent.Cancel();
 		original.Start();
@@ -136,7 +186,7 @@ public class CoinJoinManagerTests
 		var failure = new InvalidOperationException("Could not prepare start.");
 		var errors = new List<Exception>();
 		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken,
-			entry => RestartAsync(starts, wallet.WalletId, entry, true, () => throw failure));
+			entry => RestartAsync(starts, wallet.WalletId, entry, TimeSpan.Zero, () => throw failure));
 		Assert.True(starts.TryAdd(wallet.WalletId, original));
 		var observer = original.ObserveAsync(errors.Add);
 		original.Start();
