@@ -439,10 +439,6 @@ public class CoinJoinManager : BackgroundService
 				await Task.Delay(TimeSpan.FromSeconds(30), entry.Token).ConfigureAwait(false);
 			}
 		}
-		catch (OperationCanceledException)
-		{
-			return;
-		}
 		finally
 		{
 			entry.Dispose();
@@ -843,6 +839,7 @@ public class CoinJoinManager : BackgroundService
 	internal sealed class TrackedAutoStart : IDisposable
 	{
 		private readonly CancellationTokenSource _source;
+		private readonly Task<Task> _task;
 
 		public TrackedAutoStart(bool stopWhenAllMixed, bool overridePlebStop, Wallet outputWallet, CancellationToken stoppingToken, Func<TrackedAutoStart, Task> run)
 		{
@@ -850,16 +847,18 @@ public class CoinJoinManager : BackgroundService
 			OverridePlebStop = overridePlebStop;
 			OutputWallet = outputWallet;
 			_source = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-			Task = new Task(async () => await run(this).ConfigureAwait(false), Token);
+			Token = _source.Token;
+			_task = new Task<Task>(() => run(this), Token);
+			Task = _task.Unwrap();
 		}
 
 		public bool StopWhenAllMixed { get; }
 		public bool OverridePlebStop { get; }
 		public Wallet OutputWallet { get; }
-		public CancellationToken Token => _source.Token;
+		public CancellationToken Token { get; }
 		public Task Task { get; }
 
-		public void Start() => Task.Start();
+		public void Start() => _task.Start(TaskScheduler.Default);
 		public void Cancel() => _source.Cancel();
 		public void Dispose() => _source.Dispose();
 	}
