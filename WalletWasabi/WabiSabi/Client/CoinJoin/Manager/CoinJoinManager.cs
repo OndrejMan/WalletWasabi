@@ -866,7 +866,7 @@ public class CoinJoinManager : BackgroundService
 			OutputWallet = outputWallet;
 			_source = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
 			Token = _source.Token;
-			_task = new Task<Task>(() => run(this), Token);
+			_task = new Task<Task>(() => run(this));
 			Task = _task.Unwrap();
 		}
 

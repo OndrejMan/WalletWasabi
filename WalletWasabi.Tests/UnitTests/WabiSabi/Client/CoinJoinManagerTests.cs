@@ -14,6 +14,37 @@ namespace WalletWasabi.Tests.UnitTests.WabiSabi.Client;
 
 public class CoinJoinManagerTests
 {
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task StopBeforeRestartStartsAsync(bool skipDelay)
+	{
+		var wallet = new WalletBuilder().Build();
+		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
+		var restarted = false;
+		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken,
+			entry => RestartAsync(starts, wallet.WalletId, entry, skipDelay, () => restarted = true));
+		Assert.True(starts.TryAdd(wallet.WalletId, original));
+
+		// Stop and replace the registration before the original callback gets CPU time.
+		Assert.True(TryRemoveTrackedAutoStart(starts, wallet.WalletId));
+		using var replacement = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken, _ => Task.CompletedTask);
+		Assert.True(starts.TryAdd(wallet.WalletId, replacement));
+		original.Start();
+
+		if (skipDelay)
+		{
+			await original.Task;
+		}
+		else
+		{
+			await Assert.ThrowsAnyAsync<OperationCanceledException>(() => original.Task);
+		}
+
+		Assert.False(restarted);
+		Assert.Same(replacement, starts[wallet.WalletId]);
+	}
+
 	[Fact]
 	public async Task CancelDuringDelayAsync()
 	{
