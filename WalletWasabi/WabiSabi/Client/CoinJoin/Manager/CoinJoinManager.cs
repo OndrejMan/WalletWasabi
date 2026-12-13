@@ -105,23 +105,14 @@ public class CoinJoinManager : BackgroundService
 
 	#endregion Public API (Start | Stop | TryGetWalletStatus)
 
-	public override Task StartAsync(CancellationToken cancellationToken)
-	{
-		_mailboxProcessor.Start();
-		return base.StartAsync(cancellationToken);
-	}
-
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
+		using var stopCommands = stoppingToken.Register(_stopCts.Cancel);
+		_mailboxProcessor.Start();
 		var monitorCoinJoinTask = Task.Run(() => MonitorAndHandlingCoinJoinFinalizationAsync(stoppingToken), stoppingToken);
 
 		await WaitAndHandleResultOfTasksAsync(nameof(monitorCoinJoinTask), monitorCoinJoinTask).ConfigureAwait(false);
-	}
-
-	public override Task StopAsync(CancellationToken cancellationToken)
-	{
-		_stopCts.Cancel();
-		return base.StopAsync(cancellationToken);
+		await WaitAndHandleResultOfTasksAsync(nameof(_mailboxProcessor), _mailboxProcessor.Completion).ConfigureAwait(false);
 	}
 
 	private async Task HandleCoinJoinCommandsAsync(Mailbox<CoinJoinCommand> mailbox, CancellationToken cancellationToken)
@@ -833,11 +824,11 @@ public class CoinJoinManager : BackgroundService
 
 	public override void Dispose()
 	{
-		_mailboxProcessor.Dispose();
-		_stopCts.Dispose();
 		_serverTipHeightChangeSubscription.Dispose();
 		_coordinatorMisbehaviorSubscription.Dispose();
 		base.Dispose();
+		_mailboxProcessor.Dispose();
+		_stopCts.Dispose();
 	}
 
 	private abstract record CoinJoinCommand;

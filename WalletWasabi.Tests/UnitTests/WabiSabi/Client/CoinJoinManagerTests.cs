@@ -1,6 +1,11 @@
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
+using WalletWasabi.Services;
 using WalletWasabi.Tests.UnitTests.Wallets;
+using WalletWasabi.WabiSabi.Client.CoinJoin.Manager;
+using WalletWasabi.WabiSabi.Client.StatusChangedEvents;
 using WalletWasabi.Wallets;
 using Xunit;
 using static WalletWasabi.WabiSabi.Client.CoinJoin.Manager.CoinJoinManager;
@@ -30,4 +35,67 @@ public class CoinJoinManagerTests
 		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => original.Task);
 		Assert.Empty(starts);
 	}
+
+	[Fact]
+	public async Task ShutdownWaitsForRunningStopCommandAsync()
+	{
+		using var wallet = new WalletBuilder().Build();
+		using var release = new ManualResetEventSlim();
+		using var manager = CreateManager();
+		var token = TestContext.Current.CancellationToken;
+		var timeout = TimeSpan.FromSeconds(5);
+		var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		manager.StatusChanged += (_, e) =>
+		{
+			if (e is WalletStoppedCoinJoinEventArgs)
+			{
+				entered.TrySetResult();
+				if (release.Wait(timeout, token))
+				{
+					finished.TrySetResult();
+				}
+			}
+		};
+
+		await manager.StartAsync(token);
+		using var restart = new TrackedAutoStart(false, false, wallet, token, _ => Task.CompletedTask);
+		Assert.True(manager.TryRegisterRestart(wallet.WalletId, restart));
+		await restart.Task.WaitAsync(timeout, token);
+
+		// Posting can run the reader synchronously. Keep the test thread free to release the handler.
+		var request = Task.Run(() => manager.RequestCoinJoinStop(wallet), token);
+		try
+		{
+			await entered.Task.WaitAsync(timeout, token);
+			var stopping = manager.StopAsync(token);
+			Assert.False(stopping.IsCompleted);
+			release.Set();
+			await stopping.WaitAsync(timeout, token);
+			Assert.True(finished.Task.IsCompletedSuccessfully);
+		}
+		finally
+		{
+			release.Set();
+			await request.WaitAsync(timeout, token);
+		}
+	}
+
+	[Fact]
+	public async Task ShutdownImmediatelyAfterStartAsync()
+	{
+		using var manager = CreateManager();
+		var token = TestContext.Current.CancellationToken;
+		await manager.StartAsync(token);
+		await manager.StopAsync(token).WaitAsync(TimeSpan.FromSeconds(5), token);
+		Assert.True(manager.ExecuteTask!.IsCompleted);
+		Assert.False(manager.ExecuteTask.IsFaulted);
+	}
+
+	private static CoinJoinManager CreateManager(TaskCompletionSource? ready = null) =>
+		new(() =>
+		{
+			ready?.TrySetResult();
+			return Task.FromResult<IEnumerable<WalletWasabi.Wallets.Wallet>>([]);
+		}, null!, null!, null!, null!, null!, null!, new EventBus());
 }
