@@ -162,8 +162,8 @@ public class CoinJoinManager : BackgroundService
 
 		foreach (var trackedAutoStart in _state.TrackedAutoStarts.Values)
 		{
-			trackedAutoStart.CancellationTokenSource.Cancel();
-			trackedAutoStart.CancellationTokenSource.Dispose();
+			trackedAutoStart.Cancel();
+			trackedAutoStart.Dispose();
 		}
 
 		await WaitAndHandleResultOfTasksAsync(nameof(_state.TrackedAutoStarts), _state.TrackedAutoStarts.Values.Select(x => x.Task).ToArray()).ConfigureAwait(false);
@@ -297,8 +297,8 @@ public class CoinJoinManager : BackgroundService
 
 		foreach (var (_, trackedAutoStart) in _state.TrackedAutoStarts)
 		{
-			trackedAutoStart.CancellationTokenSource.Cancel();
-			trackedAutoStart.CancellationTokenSource.Dispose();
+			trackedAutoStart.Cancel();
+			trackedAutoStart.Dispose();
 		}
 		_state.TrackedAutoStarts.Clear();
 
@@ -391,8 +391,8 @@ public class CoinJoinManager : BackgroundService
 	{
 		if (trackedAutoStarts.TryRemove(wallet.WalletId, out var trackedAutoStart))
 		{
-			trackedAutoStart.CancellationTokenSource.Cancel();
-			trackedAutoStart.CancellationTokenSource.Dispose();
+			trackedAutoStart.Cancel();
+			trackedAutoStart.Dispose();
 			return true;
 		}
 		return false;
@@ -416,18 +416,14 @@ public class CoinJoinManager : BackgroundService
 
 		NotifyWalletStartedCoinJoin(walletToStart);
 
-#pragma warning disable CA2000 // Dispose objects before losing scope
-		var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-#pragma warning restore CA2000 // Dispose objects before losing scope
-
-		var restartTask = new Task(
-			async () =>
+		var restart = new TrackedAutoStart(stopWhenAllMixed, overridePlebStop, outputWallet, stoppingToken,
+			async entry =>
 			{
 				try
 				{
 					if (!skipDelay)
 					{
-						await Task.Delay(TimeSpan.FromSeconds(30), linkedCts.Token).ConfigureAwait(false);
+						await Task.Delay(TimeSpan.FromSeconds(30), entry.Token).ConfigureAwait(false);
 					}
 				}
 				catch (OperationCanceledException)
@@ -436,7 +432,7 @@ public class CoinJoinManager : BackgroundService
 				}
 				finally
 				{
-					linkedCts.Dispose();
+					entry.Dispose();
 				}
 
 				if (trackedAutoStarts.TryRemove(walletToStart.WalletId, out _))
@@ -447,12 +443,11 @@ public class CoinJoinManager : BackgroundService
 				{
 					Logger.LogInfo(FormatLog("AutoStart was already handled.", walletToStart));
 				}
-			},
-			linkedCts.Token);
+			});
 
-		if (trackedAutoStarts.TryAdd(walletToStart.WalletId, new TrackedAutoStart(restartTask, stopWhenAllMixed, overridePlebStop, outputWallet, linkedCts)))
+		if (trackedAutoStarts.TryAdd(walletToStart.WalletId, restart))
 		{
-			restartTask.Start();
+			restart.Start();
 		}
 		else
 		{
@@ -842,7 +837,30 @@ public class CoinJoinManager : BackgroundService
 	private record StopCoinJoinCommand(Wallet Wallet) : CoinJoinCommand;
 	private record StopAllCoinJoinsCommand : CoinJoinCommand;
 
-	private record TrackedAutoStart(Task Task, bool StopWhenAllMixed, bool OverridePlebStop, Wallet OutputWallet, CancellationTokenSource CancellationTokenSource);
+	internal sealed class TrackedAutoStart : IDisposable
+	{
+		private readonly CancellationTokenSource _source;
+
+		public TrackedAutoStart(bool stopWhenAllMixed, bool overridePlebStop, Wallet outputWallet, CancellationToken stoppingToken, Func<TrackedAutoStart, Task> run)
+		{
+			StopWhenAllMixed = stopWhenAllMixed;
+			OverridePlebStop = overridePlebStop;
+			OutputWallet = outputWallet;
+			_source = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+			Task = new Task(async () => await run(this).ConfigureAwait(false), Token);
+		}
+
+		public bool StopWhenAllMixed { get; }
+		public bool OverridePlebStop { get; }
+		public Wallet OutputWallet { get; }
+		public CancellationToken Token => _source.Token;
+		public Task Task { get; }
+
+		public void Start() => Task.Start();
+		public void Cancel() => _source.Cancel();
+		public void Dispose() => _source.Dispose();
+	}
+
 	private record CoinJoinClientStateHolder(CoinJoinClientState CoinJoinClientState, bool StopWhenAllMixed, bool OverridePlebStop, Wallet OutputWallet);
 	private record UiBlockedStateHolder(bool NeedRestart, bool StopWhenAllMixed, bool OverridePlebStop, Wallet OutputWallet);
 
