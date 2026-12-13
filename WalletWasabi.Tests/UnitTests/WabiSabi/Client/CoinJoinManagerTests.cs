@@ -22,7 +22,7 @@ public class CoinJoinManagerTests
 		var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken, entry =>
 		{
-			var task = RestartAsync(starts, wallet, entry, false, () => throw new InvalidOperationException("Unexpected restart."));
+			var task = RestartAsync(starts, wallet.WalletId, entry, false, () => throw new InvalidOperationException("Unexpected restart."));
 			waiting.SetResult();
 			return task;
 		});
@@ -34,6 +34,48 @@ public class CoinJoinManagerTests
 		Assert.True(TryRemoveTrackedAutoStart(starts, wallet.WalletId));
 		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => original.Task);
 		Assert.Empty(starts);
+	}
+
+	[Fact]
+	public async Task ImmediateRestartIsClaimedOnceByTheCommandHandlerAsync()
+	{
+		var wallet = new WalletBuilder().Build();
+		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
+		var restarted = false;
+		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken,
+			entry => RestartAsync(starts, wallet.WalletId, entry, true, () => restarted = true));
+		Assert.True(starts.TryAdd(wallet.WalletId, original));
+		original.Start();
+		await original.Task;
+
+		Assert.True(restarted);
+		Assert.True(TryTakeRestart(starts, wallet.WalletId, original));
+		Assert.False(TryTakeRestart(starts, wallet.WalletId, original));
+		Assert.Empty(starts);
+	}
+
+	[Fact]
+	public async Task StopWhilePreparingStartInvalidatesQueuedCommandAsync()
+	{
+		using var wallet = new WalletBuilder().Build();
+		var id = wallet.WalletId;
+		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
+		var token = TestContext.Current.CancellationToken;
+		using var replacement = new TrackedAutoStart(false, false, wallet, token, _ => Task.CompletedTask);
+		var original = new TrackedAutoStart(false, false, wallet, token, entry =>
+			RestartAsync(starts, id, entry, true, () =>
+			{
+				// Stop is processed while PostStart is selecting coins, before the old command arrives.
+				Assert.True(TryRemoveTrackedAutoStart(starts, id));
+				Assert.True(starts.TryAdd(id, replacement));
+				return true;
+			}));
+		Assert.True(starts.TryAdd(id, original));
+		original.Start();
+		await original.Task;
+
+		Assert.False(TryTakeRestart(starts, id, original));
+		Assert.Same(replacement, starts[id]);
 	}
 
 	[Fact]

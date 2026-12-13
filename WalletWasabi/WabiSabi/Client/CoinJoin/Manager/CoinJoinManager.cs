@@ -74,6 +74,9 @@ public class CoinJoinManager : BackgroundService
 	#region Public API (Start | Stop | TryGetWalletStatus)
 
 	public void RequestCoinJoinStart(Wallet wallet, Wallet outputWallet, bool stopWhenAllMixed, bool overridePlebStop)
+		=> PostStart(wallet, outputWallet, stopWhenAllMixed, overridePlebStop, null);
+
+	private bool PostStart(Wallet wallet, Wallet outputWallet, bool stopWhenAllMixed, bool overridePlebStop, TrackedAutoStart? restart)
 	{
 		var coinSelectionResult = GetCoinSelection(wallet);
 		var coinCandidates = coinSelectionResult.CandidateCoins;
@@ -85,8 +88,7 @@ public class CoinJoinManager : BackgroundService
 			Logger.LogDebug("Do not override PlebStop anymore, confirmed balance no longer below the threshold.", wallet);
 		}
 
-		var command = new StartCoinJoinCommand(wallet, outputWallet, stopWhenAllMixed, overridePlebStop);
-		_mailboxProcessor.Post(command);
+		return _mailboxProcessor.Post(new StartCoinJoinCommand(wallet, outputWallet, stopWhenAllMixed, overridePlebStop, restart));
 	}
 
 	public void RequestCoinJoinStop(Wallet wallet)
@@ -163,6 +165,12 @@ public class CoinJoinManager : BackgroundService
 	private void HandleStartCoinJoinCommand(StartCoinJoinCommand startCommand, CoinJoinTrackerFactory coinJoinTrackerFactory)
 	{
 		var walletToStart = startCommand.Wallet;
+
+		// A stop or replacement may have been processed while this start was being prepared or queued.
+		if (startCommand.Restart is { } restart && !TryTakeRestart(_state.TrackedAutoStarts, walletToStart.WalletId, restart))
+		{
+			return;
+		}
 
 		if (_coordinatorPrison.IsBanned(_coinJoinConfiguration.CoordinatorUri))
 		{
@@ -258,8 +266,11 @@ public class CoinJoinManager : BackgroundService
 		Logger.LogDebug(FormatLog($"{nameof(CoinJoinClient)} started.", walletToStart));
 		Logger.LogDebug(FormatLog($"{nameof(startCommand.StopWhenAllMixed)}:'{startCommand.StopWhenAllMixed}' {nameof(startCommand.OverridePlebStop)}:'{startCommand.OverridePlebStop}'.", walletToStart));
 
-		// In case there was another start scheduled just remove it.
-		TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletToStart.WalletId);
+		// A manual start supersedes a pending restart. An automatic one already claimed its own entry.
+		if (startCommand.Restart is null)
+		{
+			TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletToStart.WalletId);
+		}
 	}
 
 	private void HandleStopCoinJoinCommand(StopCoinJoinCommand stopCommand)
@@ -407,8 +418,8 @@ public class CoinJoinManager : BackgroundService
 		NotifyWalletStartedCoinJoin(walletToStart);
 
 		var restart = new TrackedAutoStart(stopWhenAllMixed, overridePlebStop, outputWallet, stoppingToken,
-			entry => RestartAsync(trackedAutoStarts, walletToStart, entry, skipDelay,
-				() => RequestCoinJoinStart(walletToStart, outputWallet, stopWhenAllMixed, overridePlebStop)));
+			entry => RestartAsync(trackedAutoStarts, walletToStart.WalletId, entry, skipDelay,
+				() => PostStart(walletToStart, outputWallet, stopWhenAllMixed, overridePlebStop, entry)));
 
 		if (!TryRegisterRestart(walletToStart.WalletId, restart))
 		{
@@ -428,27 +439,36 @@ public class CoinJoinManager : BackgroundService
 		return true;
 	}
 
-	internal static async Task RestartAsync(ConcurrentDictionary<WalletId, TrackedAutoStart> trackedAutoStarts, Wallet walletToStart, TrackedAutoStart entry, bool skipDelay, Action restart)
+	internal static bool TryTakeRestart(ConcurrentDictionary<WalletId, TrackedAutoStart> trackedAutoStarts, WalletId walletId, TrackedAutoStart entry)
 	{
+		if (!trackedAutoStarts.TryRemove(new(walletId, entry)))
+		{
+			return false;
+		}
+
+		entry.Dispose();
+		return !entry.Token.IsCancellationRequested;
+	}
+
+	internal static async Task RestartAsync(ConcurrentDictionary<WalletId, TrackedAutoStart> trackedAutoStarts, WalletId walletId, TrackedAutoStart entry, bool skipDelay, Func<bool> postRestart)
+	{
+		var posted = false;
 		try
 		{
 			if (!skipDelay)
 			{
 				await Task.Delay(TimeSpan.FromSeconds(30), entry.Token).ConfigureAwait(false);
 			}
+
+			posted = !entry.Token.IsCancellationRequested && postRestart();
 		}
 		finally
 		{
-			entry.Dispose();
-		}
-
-		if (trackedAutoStarts.TryRemove(walletToStart.WalletId, out _))
-		{
-			restart();
-		}
-		else
-		{
-			Logger.LogInfo(FormatLog("AutoStart was already handled.", walletToStart));
+			// A successful post transfers ownership of the registration to the command handler.
+			if (!posted)
+			{
+				TryTakeRestart(trackedAutoStarts, walletId, entry);
+			}
 		}
 	}
 
@@ -830,7 +850,7 @@ public class CoinJoinManager : BackgroundService
 	}
 
 	private abstract record CoinJoinCommand;
-	private record StartCoinJoinCommand(Wallet Wallet, Wallet OutputWallet, bool StopWhenAllMixed, bool OverridePlebStop) : CoinJoinCommand;
+	private record StartCoinJoinCommand(Wallet Wallet, Wallet OutputWallet, bool StopWhenAllMixed, bool OverridePlebStop, TrackedAutoStart? Restart) : CoinJoinCommand;
 	private record StopCoinJoinCommand(Wallet Wallet) : CoinJoinCommand;
 	private record StopAllCoinJoinsCommand : CoinJoinCommand;
 
