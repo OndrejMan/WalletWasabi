@@ -61,6 +61,10 @@ public sealed class MailboxProcessor<TMsg>(
 
 	public string Name { get; } = name;
 
+	/// <summary>Completes when the processing loop exits, including any asynchronous cleanup.</summary>
+	/// <exception cref="InvalidOperationException">The processor has not been started.</exception>
+	internal Task Completion => _processingTask ?? throw new InvalidOperationException("The processor has not been started.");
+
 	public void Start()
 	{
 		if (_processingTask != null)
