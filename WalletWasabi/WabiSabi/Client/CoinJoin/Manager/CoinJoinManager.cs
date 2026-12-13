@@ -286,12 +286,10 @@ public class CoinJoinManager : BackgroundService
 	{
 		Logger.LogWarning("Stopping all coinjoins.");
 
-		foreach (var (_, trackedAutoStart) in _state.TrackedAutoStarts)
+		foreach (var walletId in _state.TrackedAutoStarts.Keys)
 		{
-			trackedAutoStart.Cancel();
-			trackedAutoStart.Dispose();
+			TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletId);
 		}
-		_state.TrackedAutoStarts.Clear();
 
 		foreach (var (_, coinJoinTracker) in _state.TrackedCoinJoins)
 		{
