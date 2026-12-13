@@ -417,33 +417,8 @@ public class CoinJoinManager : BackgroundService
 		NotifyWalletStartedCoinJoin(walletToStart);
 
 		var restart = new TrackedAutoStart(stopWhenAllMixed, overridePlebStop, outputWallet, stoppingToken,
-			async entry =>
-			{
-				try
-				{
-					if (!skipDelay)
-					{
-						await Task.Delay(TimeSpan.FromSeconds(30), entry.Token).ConfigureAwait(false);
-					}
-				}
-				catch (OperationCanceledException)
-				{
-					return;
-				}
-				finally
-				{
-					entry.Dispose();
-				}
-
-				if (trackedAutoStarts.TryRemove(walletToStart.WalletId, out _))
-				{
-					RequestCoinJoinStart(walletToStart, outputWallet, stopWhenAllMixed, overridePlebStop);
-				}
-				else
-				{
-					Logger.LogInfo(FormatLog("AutoStart was already handled.", walletToStart));
-				}
-			});
+			entry => RestartAsync(trackedAutoStarts, walletToStart, entry, skipDelay,
+				() => RequestCoinJoinStart(walletToStart, outputWallet, stopWhenAllMixed, overridePlebStop)));
 
 		if (trackedAutoStarts.TryAdd(walletToStart.WalletId, restart))
 		{
@@ -452,6 +427,34 @@ public class CoinJoinManager : BackgroundService
 		else
 		{
 			Logger.LogInfo(FormatLog("AutoCoinJoin task was already added.", walletToStart));
+		}
+	}
+
+	internal static async Task RestartAsync(ConcurrentDictionary<WalletId, TrackedAutoStart> trackedAutoStarts, Wallet walletToStart, TrackedAutoStart entry, bool skipDelay, Action restart)
+	{
+		try
+		{
+			if (!skipDelay)
+			{
+				await Task.Delay(TimeSpan.FromSeconds(30), entry.Token).ConfigureAwait(false);
+			}
+		}
+		catch (OperationCanceledException)
+		{
+			return;
+		}
+		finally
+		{
+			entry.Dispose();
+		}
+
+		if (trackedAutoStarts.TryRemove(walletToStart.WalletId, out _))
+		{
+			restart();
+		}
+		else
+		{
+			Logger.LogInfo(FormatLog("AutoStart was already handled.", walletToStart));
 		}
 	}
 
