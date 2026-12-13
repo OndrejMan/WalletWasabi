@@ -421,14 +421,22 @@ public class CoinJoinManager : BackgroundService
 			entry => RestartAsync(trackedAutoStarts, walletToStart, entry, skipDelay,
 				() => RequestCoinJoinStart(walletToStart, outputWallet, stopWhenAllMixed, overridePlebStop)));
 
-		if (trackedAutoStarts.TryAdd(walletToStart.WalletId, restart))
+		if (!TryRegisterRestart(walletToStart.WalletId, restart))
 		{
-			restart.Start();
-		}
-		else
-		{
+			restart.Dispose();
 			Logger.LogInfo(FormatLog("AutoCoinJoin task was already added.", walletToStart));
 		}
+	}
+
+	internal bool TryRegisterRestart(WalletId walletId, TrackedAutoStart restart)
+	{
+		if (!_state.TrackedAutoStarts.TryAdd(walletId, restart))
+		{
+			return false;
+		}
+
+		restart.Start();
+		return true;
 	}
 
 	internal static async Task RestartAsync(ConcurrentDictionary<WalletId, TrackedAutoStart> trackedAutoStarts, Wallet walletToStart, TrackedAutoStart entry, bool skipDelay, Action restart)
