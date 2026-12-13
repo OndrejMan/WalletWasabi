@@ -109,6 +109,43 @@ public class CoinJoinManagerTests
 		Assert.Same(replacement, starts[id]);
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task ParentCancellationClearsTheRegistrationAsync(bool skipDelay)
+	{
+		using var wallet = new WalletBuilder().Build();
+		using var parent = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
+		var original = new TrackedAutoStart(false, false, wallet, parent.Token, entry =>
+			RestartAsync(starts, wallet.WalletId, entry, skipDelay, () => throw new InvalidOperationException("Unexpected restart.")));
+		Assert.True(starts.TryAdd(wallet.WalletId, original));
+		parent.Cancel();
+		original.Start();
+		await original.ObserveAsync(ex => Assert.Fail(ex.ToString()));
+
+		Assert.Equal(!skipDelay, original.Task.IsCanceled);
+		Assert.Empty(starts);
+	}
+
+	[Fact]
+	public async Task CallbackFailureIsObservedAfterRemovalAsync()
+	{
+		using var wallet = new WalletBuilder().Build();
+		var starts = new ConcurrentDictionary<WalletId, TrackedAutoStart>();
+		var failure = new InvalidOperationException("Could not prepare start.");
+		var errors = new List<Exception>();
+		var original = new TrackedAutoStart(false, false, wallet, TestContext.Current.CancellationToken,
+			entry => RestartAsync(starts, wallet.WalletId, entry, true, () => throw failure));
+		Assert.True(starts.TryAdd(wallet.WalletId, original));
+		var observer = original.ObserveAsync(errors.Add);
+		original.Start();
+		await observer;
+
+		Assert.Empty(starts);
+		Assert.Same(failure, Assert.Single(errors));
+	}
+
 	[Fact]
 	public async Task ShutdownWaitsForRunningStopCommandAsync()
 	{

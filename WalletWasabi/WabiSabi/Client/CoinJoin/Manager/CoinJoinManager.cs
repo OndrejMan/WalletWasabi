@@ -60,6 +60,7 @@ public class CoinJoinManager : BackgroundService
 	private uint _serverTipHeight;
 	private readonly MailboxProcessor<CoinJoinCommand> _mailboxProcessor;
 	private readonly CancellationTokenSource _stopCts = new();
+	private readonly List<Task> _restartTasks = [];
 
 	public CoinJoinClientState HighestCoinJoinClientState => _state.CoinJoinClientStates.Values.Any()
 		? _state.CoinJoinClientStates.Values.Select(x => x.CoinJoinClientState).MaxBy(s => (int)s)
@@ -435,6 +436,8 @@ public class CoinJoinManager : BackgroundService
 			return false;
 		}
 
+		_restartTasks.RemoveAll(task => task.IsCompleted);
+		_restartTasks.Add(restart.ObserveAsync(ex => Logger.LogError($"CoinJoin restart failed for wallet {walletId}: {ex}")));
 		restart.Start();
 		return true;
 	}
@@ -875,6 +878,22 @@ public class CoinJoinManager : BackgroundService
 		public Wallet OutputWallet { get; }
 		public CancellationToken Token { get; }
 		public Task Task { get; }
+
+		public async Task ObserveAsync(Action<Exception> onError)
+		{
+			try
+			{
+				await Task.ConfigureAwait(false);
+			}
+			catch (OperationCanceledException) when (Token.IsCancellationRequested)
+			{
+				// A stop, replacement or shutdown canceled the scheduled restart.
+			}
+			catch (Exception ex)
+			{
+				onError(ex);
+			}
+		}
 
 		public void Start() => _task.Start(TaskScheduler.Default);
 		public void Cancel() => _source.Cancel();
