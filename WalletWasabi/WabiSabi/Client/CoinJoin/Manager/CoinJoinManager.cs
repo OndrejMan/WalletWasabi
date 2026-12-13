@@ -60,6 +60,7 @@ public class CoinJoinManager : BackgroundService
 	private uint _serverTipHeight;
 	private readonly MailboxProcessor<CoinJoinCommand> _mailboxProcessor;
 	private readonly CancellationTokenSource _stopCts = new();
+	// Only the finalization monitor schedules restarts. Shutdown drains them after the monitor exits.
 	private readonly List<Task> _restartTasks = [];
 
 	public CoinJoinClientState HighestCoinJoinClientState => _state.CoinJoinClientStates.Values.Any()
@@ -116,6 +117,13 @@ public class CoinJoinManager : BackgroundService
 
 		await WaitAndHandleResultOfTasksAsync(nameof(monitorCoinJoinTask), monitorCoinJoinTask).ConfigureAwait(false);
 		await WaitAndHandleResultOfTasksAsync(nameof(_mailboxProcessor), _mailboxProcessor.Completion).ConfigureAwait(false);
+
+		foreach (var walletId in _state.TrackedAutoStarts.Keys)
+		{
+			TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletId);
+		}
+
+		await Task.WhenAll(_restartTasks).ConfigureAwait(false);
 	}
 
 	private async Task HandleCoinJoinCommandsAsync(Mailbox<CoinJoinCommand> mailbox, CancellationToken cancellationToken)
@@ -153,14 +161,6 @@ public class CoinJoinManager : BackgroundService
 				Logger.LogError($"Error while handling CoinJoin command: {e}");
 			}
 		}
-
-		foreach (var trackedAutoStart in _state.TrackedAutoStarts.Values)
-		{
-			trackedAutoStart.Cancel();
-			trackedAutoStart.Dispose();
-		}
-
-		await WaitAndHandleResultOfTasksAsync(nameof(_state.TrackedAutoStarts), _state.TrackedAutoStarts.Values.Select(x => x.Task).ToArray()).ConfigureAwait(false);
 	}
 
 	private void HandleStartCoinJoinCommand(StartCoinJoinCommand startCommand, CoinJoinTrackerFactory coinJoinTrackerFactory)

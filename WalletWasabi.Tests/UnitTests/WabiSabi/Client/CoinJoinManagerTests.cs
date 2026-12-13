@@ -146,6 +146,55 @@ public class CoinJoinManagerTests
 		Assert.Same(failure, Assert.Single(errors));
 	}
 
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(false, true)]
+	public async Task ShutdownDrainsRestartsWithinTheCallersDeadlineAsync(bool stopWalletFirst, bool cancelWait)
+	{
+		using var wallet = new WalletBuilder().Build();
+		var token = TestContext.Current.CancellationToken;
+		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+		var timeout = TimeSpan.FromSeconds(5);
+		var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		using var manager = CreateManager(ready);
+		await manager.StartAsync(token);
+		await ready.Task.WaitAsync(timeout, token);
+
+		using var restart = new TrackedAutoStart(false, false, wallet, token, _ => release.Task);
+		using var registration = restart.Token.Register(() => canceled.TrySetResult());
+		Assert.True(manager.TryRegisterRestart(wallet.WalletId, restart));
+		try
+		{
+			if (stopWalletFirst)
+			{
+				manager.RequestCoinJoinStop(wallet);
+				await canceled.Task.WaitAsync(timeout, token);
+			}
+
+			var stopping = manager.StopAsync(deadline.Token);
+			await canceled.Task.WaitAsync(timeout, token);
+			Assert.False(stopping.IsCompleted);
+			if (cancelWait)
+			{
+				deadline.Cancel();
+				await stopping.WaitAsync(timeout, token);
+				Assert.False(manager.ExecuteTask!.IsCompleted);
+			}
+
+			release.SetResult();
+			await stopping.WaitAsync(timeout, token);
+			await manager.ExecuteTask!.WaitAsync(timeout, token);
+			Assert.True(restart.Task.IsCompletedSuccessfully);
+		}
+		finally
+		{
+			release.TrySetResult();
+		}
+	}
+
 	[Fact]
 	public async Task ShutdownWaitsForRunningStopCommandAsync()
 	{
