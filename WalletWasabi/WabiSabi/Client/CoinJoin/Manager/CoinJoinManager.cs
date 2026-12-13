@@ -268,14 +268,14 @@ public class CoinJoinManager : BackgroundService
 		Logger.LogDebug(FormatLog($"{nameof(startCommand.StopWhenAllMixed)}:'{startCommand.StopWhenAllMixed}' {nameof(startCommand.OverridePlebStop)}:'{startCommand.OverridePlebStop}'.", walletToStart));
 
 		// In case there was another start scheduled just remove it.
-		TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletToStart);
+		TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletToStart.WalletId);
 	}
 
 	private void HandleStopCoinJoinCommand(StopCoinJoinCommand stopCommand)
 	{
 		var walletToStop = stopCommand.Wallet;
 
-		var autoStartRemoved = TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletToStop);
+		var autoStartRemoved = TryRemoveTrackedAutoStart(_state.TrackedAutoStarts, walletToStop.WalletId);
 
 		if (_state.TrackedCoinJoins.TryGetValue(walletToStop.WalletId, out var coinJoinTrackerToStop))
 		{
@@ -387,9 +387,9 @@ public class CoinJoinManager : BackgroundService
 		return CoinjoinError.NoCoinsEligibleToMix;
 	}
 
-	private bool TryRemoveTrackedAutoStart(ConcurrentDictionary<WalletId, TrackedAutoStart> trackedAutoStarts, Wallet wallet)
+	internal static bool TryRemoveTrackedAutoStart(ConcurrentDictionary<WalletId, TrackedAutoStart> trackedAutoStarts, WalletId walletId)
 	{
-		if (trackedAutoStarts.TryRemove(wallet.WalletId, out var trackedAutoStart))
+		if (trackedAutoStarts.TryRemove(walletId, out var trackedAutoStart))
 		{
 			trackedAutoStart.Cancel();
 			trackedAutoStart.Dispose();
@@ -410,7 +410,7 @@ public class CoinJoinManager : BackgroundService
 			}
 
 			Logger.LogDebug(FormatLog("AutoStart was already scheduled with different parameters, cancel the last task and do not wait.", walletToStart));
-			TryRemoveTrackedAutoStart(trackedAutoStarts, walletToStart);
+			TryRemoveTrackedAutoStart(trackedAutoStarts, walletToStart.WalletId);
 			skipDelay = true;
 		}
 
