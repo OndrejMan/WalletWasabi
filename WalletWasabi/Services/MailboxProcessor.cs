@@ -61,6 +61,10 @@ public sealed class MailboxProcessor<TMsg>(
 
 	public string Name { get; } = name;
 
+	/// <summary>Completes when the processing loop exits, including any asynchronous cleanup.</summary>
+	/// <exception cref="InvalidOperationException">The processor has not been started.</exception>
+	internal Task Completion => _processingTask ?? throw new InvalidOperationException("The processor has not been started.");
+
 	public void Start()
 	{
 		if (_processingTask != null)
@@ -68,7 +72,8 @@ public sealed class MailboxProcessor<TMsg>(
 			throw new InvalidOperationException("The processor has already been started.");
 		}
 
-		_processingTask = Task.Run(InternalStartAsync, _cts.Token);
+		var token = _cts.Token;
+		_processingTask = Task.Run(() => InternalStartAsync(token), token);
 	}
 
 	public bool Post(TMsg message)
@@ -122,13 +127,13 @@ public sealed class MailboxProcessor<TMsg>(
 		_cts.Dispose();
 	}
 
-	private async Task InternalStartAsync()
+	private async Task InternalStartAsync(CancellationToken cancellationToken)
 	{
 		try
 		{
-			await _body(_mailbox, _cts.Token).ConfigureAwait(false);
+			await _body(_mailbox, cancellationToken).ConfigureAwait(false);
 		}
-		catch (OperationCanceledException) when (_cts.Token.IsCancellationRequested)
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
 			// Normal cancellation, ignore
 		}
