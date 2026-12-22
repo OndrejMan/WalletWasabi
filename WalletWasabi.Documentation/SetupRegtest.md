@@ -117,3 +117,9 @@ Here you will have to build from source, follow [these instructions here](https:
 11. Now let the coinjoin happen automatically in both wallets.
 12. If you see `Waiting for confirmed funds` in the music box you can generate a block in Bitcoin Core to continue coinjoining:
 `generatetoaddress 1 <replace_new_address_here>`
+
+## Setting the anonymity score target for RPC wallets
+
+On RegTest, set `WASABI_ANON_SCORE_TARGET` before starting the daemon to choose the anonymity score target for wallets created with `createwallet`. For example, set `WASABI_ANON_SCORE_TARGET=35` and check `anonScoreTarget` with `getwalletinfo` after loading the new wallet.
+
+The setting applies to every wallet created by that RPC in the process. Existing wallets and other networks are unaffected. If the variable is missing or cannot be parsed as an integer, Wasabi keeps the default target.
