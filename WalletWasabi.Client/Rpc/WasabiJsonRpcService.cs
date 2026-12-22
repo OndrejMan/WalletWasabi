@@ -93,6 +93,7 @@ public class WasabiJsonRpcService : IJsonRpcService
 			int.TryParse(Environment.GetEnvironmentVariable("WASABI_ANON_SCORE_TARGET"), out var target))
 		{
 			keyManager.AnonScoreTarget = target;
+			keyManager.ToFile();
 			WalletWasabi.Logging.Logger.LogInfo($"Creating wallet with changed score target: {target}");
 		}
 		Global.WalletManager.AddWallet(keyManager);
