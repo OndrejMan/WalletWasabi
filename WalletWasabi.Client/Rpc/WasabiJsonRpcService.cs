@@ -89,6 +89,12 @@ public class WasabiJsonRpcService : IJsonRpcService
 		var walletGenerator = new WalletGenerator(Global.WalletManager.WalletDirectories.WalletsDir, Global.Network);
 		walletGenerator.TipHeight = Global.FilterHeaders.TipHeight;
 		var (keyManager, mnemonic) = walletGenerator.GenerateWallet(walletName, password, mnemonic: null);
+		if (Global.Network == Network.RegTest &&
+			int.TryParse(Environment.GetEnvironmentVariable("WASABI_ANON_SCORE_TARGET"), out var target))
+		{
+			keyManager.AnonScoreTarget = target;
+			WalletWasabi.Logging.Logger.LogInfo($"Creating wallet with changed score target: {target}");
+		}
 		Global.WalletManager.AddWallet(keyManager);
 		return mnemonic.ToString();
 	}
